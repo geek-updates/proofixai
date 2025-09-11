@@ -93,6 +93,128 @@ ProofreadText(inputText, apikey) {
     }
 }
 
+; Custom prompt processing function
+ProcessWithCustomPrompt(inputText, userPrompt, apikey) {
+    ; Append the required text to user's prompt
+    fullPrompt := userPrompt . " Do not include any introductory or concluding remarks. Text: `"" . inputText . "`""
+    strUrl := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=" apikey
+    
+    ; Show thinking status at mouse position
+    MouseGetPos(&mouseX, &mouseY)
+    ToolTip("Processing with custom prompt...", mouseX + 10, mouseY + 10)
+    
+    ; Log input with custom prompt notation
+    LogSessionWithPrompt(inputText, "", userPrompt)
+    
+    api := ComObject("MSXML2.XMLHTTP")
+    
+    try {
+        api.Open("POST", strUrl, false)
+        api.SetRequestHeader("Content-Type", "application/json")
+        api.Send(JSON.Dump({contents:[{parts:[{text:fullPrompt}]}]}))
+        
+        while (api.readyState != 4) {
+            Sleep(100)
+        }
+        
+        if (api.status != 200) {
+            MouseGetPos(&mouseX, &mouseY)
+            ToolTip("❌ Error occurred", mouseX + 10, mouseY + 10)
+            SetTimer(() => ToolTip(), -2000)
+            return ""
+        }
+        
+        ; Process response and replace text
+        response := api.responseText
+        processedText := ProcessAndReplace(response, inputText)
+        
+        ; Log output with custom prompt notation
+        LogSessionWithPrompt(inputText, processedText, userPrompt)
+        
+        ; Show completion status
+        MouseGetPos(&mouseX, &mouseY)
+        ToolTip("Custom processing complete", mouseX + 10, mouseY + 10)
+        SetTimer(() => ToolTip(), -1500)
+        
+        return processedText
+        
+    } catch Error as e {
+        MouseGetPos(&mouseX, &mouseY)
+        ToolTip("❌ Connection failed", mouseX + 10, mouseY + 10)
+        SetTimer(() => ToolTip(), -2000)
+        return ""
+    }
+}
+
+; Custom input box at mouse position
+ShowCustomInputBox() {
+    ; Get mouse position
+    MouseGetPos(&mouseX, &mouseY)
+    
+    ; Variables to store result (must be declared before GUI creation)
+    static userInput := ""
+    static submitted := false
+    
+    ; Reset variables
+    userInput := ""
+    submitted := false
+    
+    ; Create a custom GUI at mouse position
+    myGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox +ToolWindow")
+    myGui.Title := "Enter Custom Prompt"
+    myGui.BackColor := "White"
+    
+    ; Add instruction text
+    myGui.Add("Text", "Section", "Enter your prompt:")
+    
+    ; Add input field - single line (removed r3 which makes it multi-line)
+    inputField := myGui.Add("Edit", "w300 vUserPrompt")
+    
+    ; Add buttons
+    okBtn := myGui.Add("Button", "w60 Default", "&OK")  ; Added Default directly here
+    cancelBtn := myGui.Add("Button", "x+10 w60", "&Cancel")
+    
+    ; Store the Hwnd before any destroy operations
+    myGui.Show("x" . mouseX . " y" . mouseY)
+    guiHwnd := myGui.Hwnd
+    
+    ; Make the input field focused
+    inputField.Focus()
+    
+    ; Button handler functions
+    HandleOK(*) {
+        userInput := inputField.Text
+        submitted := true
+        myGui.Destroy()
+    }
+    
+    HandleCancel(*) {
+        myGui.Destroy()
+    }
+    
+    HandleClose(*) {
+        myGui.Destroy()
+    }
+    
+    ; Attach event handlers
+    okBtn.OnEvent("Click", HandleOK)
+    cancelBtn.OnEvent("Click", HandleCancel)
+    
+    ; Handle window close
+    myGui.OnEvent("Close", HandleClose)
+    
+    ; Wait for GUI to close using the stored Hwnd
+    while WinExist("ahk_id " . guiHwnd) {
+        Sleep(50)
+    }
+    
+    if (submitted && userInput != "") {
+        return userInput
+    }
+    
+    return ""
+}
+
 ; Process response and replace text in real-time
 ProcessAndReplace(response, originalText) {
     try {
@@ -276,6 +398,74 @@ LogSession(inputText, outputText) {
     FileAppend(newContent, logFile, "UTF-8")
 }
 
+; Logging function for custom prompt sessions
+LogSessionWithPrompt(inputText, outputText, customPrompt) {
+    timestamp := FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss")
+    
+    ; Clean text to handle special characters
+    cleanInput := CleanTextForLogging(inputText)
+    cleanPrompt := CleanTextForLogging(customPrompt)
+    
+    ; Read existing log content
+    existingContent := ""
+    if (FileExist(logFile)) {
+        existingContent := FileRead(logFile, "UTF-8")
+    }
+    
+    ; Create new log entry
+    if (outputText == "") {
+        newEntry := "--- " . timestamp . " [CUSTOM] ---`n"
+        newEntry .= "PROMPT: " . cleanPrompt . "`n"
+        newEntry .= "INPUT: " . cleanInput . "`n"
+    } else {
+        cleanOutput := CleanTextForLogging(outputText)
+        newEntry := "OUTPUT: " . cleanOutput . "`n"
+        newEntry .= "RESULT: Custom processed`n`n"
+    }
+    
+    ; If this is a new session (input only), add separator and place at top
+    if (outputText == "") {
+        ; Find the position after the header (after the first empty line)
+        headerEnd := InStr(existingContent, "`n`n")
+        if (headerEnd > 0) {
+            ; Insert new entry after header
+            headerPart := SubStr(existingContent, 1, headerEnd + 1)
+            restOfContent := SubStr(existingContent, headerEnd + 2)
+            newContent := headerPart . newEntry . restOfContent
+        } else {
+            ; If no header found, just prepend
+            newContent := newEntry . existingContent
+        }
+    } else {
+        ; This is the output part, find the most recent INPUT entry and add OUTPUT after it
+        lines := StrSplit(existingContent, "`n")
+        newLines := []
+        outputAdded := false
+        
+        for index, line in lines {
+            newLines.Push(line)
+            ; If we find an INPUT line that doesn't have an OUTPUT yet, add our OUTPUT
+            if (!outputAdded && RegExMatch(line, "^INPUT:") && (index == lines.Length || !RegExMatch(lines[index + 1], "^OUTPUT:"))) {
+                newLines.Push("OUTPUT: " . CleanTextForLogging(outputText))
+                newLines.Push("RESULT: Custom processed")
+                newLines.Push("")  ; Add empty line after complete entry
+                outputAdded := true
+            }
+        }
+        
+        newContent := ""
+        for index, line in newLines {
+            newContent .= line
+            if (index < newLines.Length)
+                newContent .= "`n"
+        }
+    }
+    
+    ; Write the complete new content back to file
+    FileDelete(logFile)
+    FileAppend(newContent, logFile, "UTF-8")
+}
+
 ; Clean text for proper logging - simplified approach
 CleanTextForLogging(text) {
     if (text == "")
@@ -304,7 +494,7 @@ CleanTextForLogging(text) {
     return cleanText
 }
 
-; Main hotkey - Alt+P
+; Main hotkey - Alt+P (Proofreading)
 !p:: {
     ; Get selected text
     oldClipboard := A_Clipboard
@@ -336,7 +526,45 @@ CleanTextForLogging(text) {
     ProofreadText(selectedText, geminiAPIkey)
 }
 
-; View log - Ctrl+Shift+L
+; NEW HOTKEY - Alt+C (Custom prompt)
+!c:: {
+    ; Get selected text
+    oldClipboard := A_Clipboard
+    A_Clipboard := ""
+    Send("^c")
+    
+    if (!ClipWait(1)) {
+        MouseGetPos(&mouseX, &mouseY)
+        ToolTip("❌ No text selected", mouseX + 10, mouseY + 10)
+        SetTimer(() => ToolTip(), -1500)
+        return
+    }
+    
+    selectedText := A_Clipboard
+    A_Clipboard := oldClipboard
+    
+    if (selectedText == "" || StrLen(Trim(selectedText)) < 1) {
+        MouseGetPos(&mouseX, &mouseY)
+        ToolTip("❌ No text selected", mouseX + 10, mouseY + 10)
+        SetTimer(() => ToolTip(), -1500)
+        return
+    }
+    
+    ; Show custom input box at mouse position
+    userPrompt := ShowCustomInputBox()
+    
+    if (userPrompt == "") {
+        MouseGetPos(&mouseX, &mouseY)
+        ToolTip("❌ No prompt entered", mouseX + 10, mouseY + 10)
+        SetTimer(() => ToolTip(), -1500)
+        return
+    }
+    
+    ; Process with custom prompt
+    ProcessWithCustomPrompt(selectedText, userPrompt, geminiAPIkey)
+}
+
+; View log - Alt+L
 !l:: {
     if (FileExist(logFile)) {
         Run("notepad.exe " . logFile)
@@ -352,6 +580,6 @@ InitializeLog()
 
 ; Simple startup message
 MouseGetPos(&mouseX, &mouseY)
-ToolTip("📝 ProofixAI is ready!`nSelect text and press Alt+P", mouseX + 10, mouseY + 10)
+ToolTip("📝 ProofixAI is ready!`nAlt+P: Proofread`nAlt+C: Custom prompt`nAlt+L: View log", mouseX + 10, mouseY + 10)
 
 SetTimer(() => ToolTip(), -4000)
