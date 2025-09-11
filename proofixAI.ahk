@@ -347,13 +347,11 @@ CleanTextForLogging(text) {
     }
 }
 
-; Hide tooltip - Esc
-Esc::ToolTip()
-
 ; Initialize
 InitializeLog()
 
 ; Simple startup message
 MouseGetPos(&mouseX, &mouseY)
 ToolTip("📝 ProofixAI is ready!`nSelect text and press Alt+P", mouseX + 10, mouseY + 10)
+
 SetTimer(() => ToolTip(), -4000)
